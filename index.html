@@ -1336,6 +1336,11 @@
         .imp-newrow { display: block; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
         .dd-field { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; }
         .dd-field select { flex: 1; min-width: 0; padding: 5px 8px; }
+        #imgx-preview img { display: block; max-width: 100%; max-height: 260px; margin: 10px auto 0; border-radius: var(--radius-md); border: 1px solid var(--border); }
+        .imgx-row { align-items: center; }
+        .imgx-value { flex: 1 1 140px; min-width: 0; padding: 5px 8px; font-size: 14px; }
+        .imgx-note { flex-basis: 100%; padding-left: 92px; color: var(--text-secondary); font-size: 11px; }
+        .imgx-note.low { color: #a8761c; }
         .mm-pdf-opt {
             display: flex;
             gap: 10px;
@@ -1590,6 +1595,9 @@
                             📁 연락처 파일 업로드
                         </button>
                         <input type="file" id="vcf-file-input" accept=".vcf,.vcard" style="display: none;" onchange="handleVCFUpload(event)" multiple>
+                        <button type="button" class="btn btn-secondary" onclick="openImageExtract(null)" style="display: flex; align-items: center; gap: 8px;">
+                            📷 이미지에서 읽기
+                        </button>
                     </div>
                 </div>
                 
@@ -2012,6 +2020,7 @@
                 <div class="form-group" style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button type="button" class="btn btn-primary" onclick="openCustomerBriefing(currentEditId)" style="flex: 1 1 160px;">📋 브리핑 보기·PDF</button>
                     <button type="button" class="btn btn-secondary" onclick="openPathModal(currentEditId)" style="flex: 1 1 160px;">🧭 소개 경로 찾기</button>
+                    <button type="button" class="btn btn-secondary" onclick="openImageExtract(currentEditId)" style="flex: 1 1 160px;">📷 이미지로 정보 추가</button>
                 </div>
 
                 <div class="form-group">
@@ -2276,6 +2285,31 @@
                     <span><strong>연락 이력·가족·메모 포함</strong><br><small>마지막 연락일, 가족, 비고 — 내부용으로만 권장</small></span></label>
                 <div style="font-size: 12px; color: var(--text-secondary); margin: 10px 0 16px;">다른 사람에게 공유할 때는 연락처와 메모를 빼는 것을 권장합니다.</div>
                 <button type="button" class="btn btn-primary" style="width: 100%;" onclick="mmExportPdfRun()">PDF 만들기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 이미지에서 고객 정보 읽기 -->
+    <div id="imgx-modal" class="modal">
+        <div class="modal-content" style="max-width: 600px;">
+            <div class="modal-header">
+                <h2 id="imgx-title">이미지에서 고객 정보 읽기</h2>
+                <button class="close-btn" onclick="closeImageExtract()">&times;</button>
+            </div>
+            <div style="padding: 4px 0 10px;">
+                <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 12px;">
+                    명함 사진, 인사 발령·기사 캡처, 프로필 화면 등을 올리면 생년월일·연락처·계급·기관·기수 등을 찾아 줍니다.
+                    글자 인식은 이 기기 안에서 하며 이미지는 서버로 보내지 않습니다.
+                </p>
+                <label class="btn btn-primary" style="display: block; text-align: center; cursor: pointer;">
+                    📷 사진 선택 / 촬영
+                    <input type="file" id="imgx-file" accept="image/*" style="display: none;" onchange="onImgxFile(this)">
+                </label>
+                <div id="imgx-preview"></div>
+                <div id="imgx-status" class="imp-note" style="margin: 8px 0;"></div>
+                <div style="font-weight: 600; font-size: 14px; margin: 10px 0 6px;">읽은 글자 <small style="font-weight: 400; color: var(--text-secondary);">— 틀린 곳은 고치거나, 아이폰 '텍스트 인식'으로 복사한 글을 붙여넣어도 됩니다</small></div>
+                <textarea id="imgx-text" rows="6" placeholder="예: 육군 준장 홍길동 (육사 48기) / 1972년 3월 15일생 / 010-1234-5678" oninput="clearTimeout(window.__imgxT); window.__imgxT = setTimeout(analyzeImgxText, 400)" style="width: 100%; box-sizing: border-box;"></textarea>
+                <div id="imgx-result" style="margin-top: 12px;"></div>
             </div>
         </div>
     </div>
@@ -5859,6 +5893,479 @@
             renderDedupeModal();
             renderCustomerList();
             renderKeyCustomers();
+        }
+
+        // ---- 이미지에서 고객 정보 읽기 ----
+        // 명함 사진, 인사 발령·기사 캡처, 프로필 화면 등에서 글자를 읽어(기기 안에서 OCR)
+        // 생년월일·연락처·계급·기관·기수 등을 찾아 고객 정보에 반영한다.
+        // 이미지는 서버로 보내지 않는다. 글자 인식 엔진과 한글 데이터만 처음 한 번 내려받는다.
+        var OCR_PATHS = window.OCR_PATHS || {
+            script: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+            workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js',
+            corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5',
+            langPath: null   // 기본값: jsdelivr의 @tesseract.js-data
+        };
+        var ocrWorkerPromise = null;
+        var imgx = null; // { targetId, text, fields, matchId, imageUrl }
+
+        function loadScriptOnce(src) {
+            return new Promise(function(resolve, reject) {
+                if (document.querySelector('script[data-src="' + src + '"]')) return resolve();
+                var s = document.createElement('script');
+                s.src = src;
+                s.setAttribute('data-src', src);
+                s.onload = function() { resolve(); };
+                s.onerror = function() { reject(new Error('글자 인식 엔진을 불러오지 못했습니다. 인터넷 연결을 확인해주세요.')); };
+                document.head.appendChild(s);
+            });
+        }
+
+        function getOcrWorker(onProgress) {
+            if (!ocrWorkerPromise) {
+                ocrWorkerPromise = loadScriptOnce(OCR_PATHS.script).then(function() {
+                    var opts = {
+                        workerPath: OCR_PATHS.workerPath,
+                        corePath: OCR_PATHS.corePath,
+                        logger: function(m) { if (imgxProgress) imgxProgress(m); }
+                    };
+                    if (OCR_PATHS.langPath) opts.langPath = OCR_PATHS.langPath;
+                    return Tesseract.createWorker(['kor', 'eng'], 1, opts);
+                }).catch(function(err) { ocrWorkerPromise = null; throw err; });
+            }
+            imgxProgress = onProgress;
+            return ocrWorkerPromise;
+        }
+        var imgxProgress = null;
+
+        // 큰 사진은 줄이고(속도), 작은 캡처는 키워서(인식률) 넘긴다
+        function prepareImageForOcr(file) {
+            return new Promise(function(resolve, reject) {
+                var url = URL.createObjectURL(file);
+                var img = new Image();
+                img.onload = function() {
+                    var w = img.naturalWidth, h = img.naturalHeight;
+                    var scale = Math.max(w, h) > 2400 ? 2400 / Math.max(w, h) : (Math.max(w, h) < 1000 ? 1000 / Math.max(w, h) : 1);
+                    var canvas = document.createElement('canvas');
+                    canvas.width = Math.round(w * scale);
+                    canvas.height = Math.round(h * scale);
+                    var ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    resolve({ canvas: canvas, url: url });
+                };
+                img.onerror = function() { reject(new Error('이미지를 열 수 없습니다. 사진(JPG·PNG·HEIC) 파일인지 확인해주세요.')); };
+                img.src = url;
+            });
+        }
+
+        function openImageExtract(targetId) {
+            imgx = { targetId: targetId || null, text: '', fields: [], matchId: targetId || null };
+            var target = targetId ? customers.find(function(c) { return c.id === targetId; }) : null;
+            document.getElementById('imgx-title').textContent = target ? '📷 ' + pjCustomerLabel(target) + ' — 이미지로 정보 추가' : '📷 이미지에서 고객 정보 읽기';
+            document.getElementById('imgx-file').value = '';
+            document.getElementById('imgx-preview').innerHTML = '';
+            document.getElementById('imgx-text').value = '';
+            document.getElementById('imgx-status').textContent = '';
+            document.getElementById('imgx-result').innerHTML = '';
+            var modal = document.getElementById('imgx-modal');
+            modal.classList.add('active');
+            modal.querySelector('.modal-content').scrollTop = 0;
+        }
+
+        function closeImageExtract() {
+            document.getElementById('imgx-modal').classList.remove('active');
+        }
+
+        function onImgxFile(input) {
+            var file = input.files && input.files[0];
+            if (!file) return;
+            var status = document.getElementById('imgx-status');
+            status.textContent = '이미지 준비 중…';
+            document.getElementById('imgx-result').innerHTML = '';
+            prepareImageForOcr(file).then(function(prep) {
+                document.getElementById('imgx-preview').innerHTML = '<img src="' + prep.url + '" alt="선택한 이미지">';
+                status.textContent = '글자 인식 엔진 준비 중… (처음 한 번은 약 9MB를 내려받습니다)';
+                return getOcrWorker(function(m) {
+                    if (m.status === 'recognizing text') status.textContent = '글자 읽는 중… ' + Math.round((m.progress || 0) * 100) + '%';
+                    else if (/loading|initializ/.test(m.status || '')) status.textContent = '글자 인식 엔진 준비 중… ' + (m.progress ? Math.round(m.progress * 100) + '%' : '');
+                }).then(function(worker) { return worker.recognize(prep.canvas); });
+            }).then(function(res) {
+                var text = cleanOcrText(res.data.text || '');
+                document.getElementById('imgx-text').value = text;
+                status.textContent = text.trim() ? '읽은 글자를 확인하고, 틀린 곳이 있으면 고친 뒤 아래 결과를 확인하세요.' : '글자를 찾지 못했습니다. 더 선명한 이미지를 쓰거나, 글자를 직접 붙여넣어 주세요.';
+                analyzeImgxText();
+            }).catch(function(err) {
+                status.textContent = '⚠️ ' + (err && err.message ? err.message : '글자 인식에 실패했습니다.') + ' 아이폰 사진 앱의 "텍스트 인식"으로 글자를 복사해 아래에 붙여넣어도 됩니다.';
+            });
+        }
+
+        // OCR은 한글 글자 사이에 공백을 넣는 경우가 많다: '홍 길 동' → '홍길동'
+        function cleanOcrText(t) {
+            return String(t || '')
+                .replace(/[　 ]/g, ' ')
+                .replace(/[：]/g, ':')
+                .replace(/([가-힣]) (?=[가-힣](?: |$|\n))/g, '$1')
+                .replace(/[ \t]+/g, ' ')
+                .replace(/ *\n */g, '\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        }
+
+        var IMGX_RANKS = ['대장', '중장', '소장', '준장', '대령', '중령', '소령', '대위', '중위', '소위', '원사', '상사',
+            '국장', '서기관', '사무관', '주무관', '본부장', '센터장', '실장', '수석', '책임', '전문', '선임',
+            '부장', '차장', '과장', '팀장', '대리', '사원', '상무', '전무', '부사장', '사장', '대표이사', '이사',
+            '총장', '학장', '교수', '부교수', '조교수', '연구교수', '박사후연구원'];
+        var IMGX_POSITION = /((?:[가-힣0-9]{1,12} ?)?(?:군단장|사단장|여단장|연대장|대대장|참모총장|참모장|사령관|부사령관|본부장|사업부장|사업단장|단장|처장|실장|센터장|팀장|원장|청장|차관|장관|위원장|국장|과장))(?![가-힣])/;
+        // 계급 옆에 오지만 사람 이름이 아닌 낱말
+        var IMGX_NAME_STOP = /^(진급|예정|예정자|명단|발표|출신|동기|기수|이하|인사|발령|승진|전역|임명|보직|취임|부임|참석|참석자|회의|담당|연구원|위원|대표|회장|본부|사업|군단|사단|여단|사령부|국방|국방부|합참|육군|해군|공군|해병|해병대|이번|신임|전임|현재|당시|으로|에서|이며|이고|등|및|각|는|은|이|가)$/;
+        var IMGX_REGIONS = '서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주';
+
+        function imgxNormDate(y, m, d) {
+            y = Number(y); m = Number(m); d = Number(d);
+            if (y < 100) y += y > 30 ? 1900 : 2000;
+            if (m < 1 || m > 12 || d < 1 || d > 31) return '';
+            return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+        }
+
+        // 글자에서 고객 정보 후보를 뽑는다. known: 대상 고객(있으면 이름 찾기를 건너뛴다)
+        function extractCustomerInfo(text, known) {
+            var t = cleanOcrText(text);
+            var lines = t.split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
+            var out = {};
+            function set(field, value, note, confidence) {
+                if (value === undefined || value === null || String(value).trim() === '' || out[field]) return;
+                out[field] = { value: String(value).trim(), note: note || '', confidence: confidence || 'high' };
+            }
+
+            // 생년월일: '생년월일/생일/출생/DOB' 표시 근처의 날짜 우선
+            var dateRe = /((?:19|20)\d{2}|\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?/g;
+            var labeled = t.match(/(?:생년월일|생년|생일|출생|탄생|DOB|Birth(?:day)?)\s*[:\-]?\s*[^\d\n]{0,6}((?:19|20)?\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/i);
+            if (labeled) set('birthday', imgxNormDate(labeled[1], labeled[2], labeled[3]), '생년월일 표시 옆');
+            if (!out.birthday) {
+                var bornRe = /((?:19|20)\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?\s*(?:생|출생|生)/;
+                var bm = t.match(bornRe);
+                if (bm) set('birthday', imgxNormDate(bm[1], bm[2], bm[3]), '"…생" 표기');
+            }
+            // 부임·진급·취임일
+            var promo = t.match(/((?:19|20)\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?[^\n]{0,12}(?:부임|취임|진급|임명|보임|전입)|(?:부임|취임|진급|임명|보임|전입)[^\d\n]{0,8}((?:19|20)\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/);
+            if (promo) set('promotionDate', promo[1] ? imgxNormDate(promo[1], promo[2], promo[3]) : imgxNormDate(promo[4], promo[5], promo[6]), '부임·진급 표기 옆');
+            // 표시 없는 날짜가 출생연도로 보이면 '확인 필요'로만 제안
+            if (!out.birthday) {
+                var thisYear = new Date().getFullYear();
+                var m2;
+                dateRe.lastIndex = 0;
+                while ((m2 = dateRe.exec(t)) !== null) {
+                    if (m2[1].length !== 4) continue;
+                    var age = thisYear - Number(m2[1]);
+                    var d2 = imgxNormDate(m2[1], m2[2], m2[3]);
+                    if (age >= 22 && age <= 85 && d2 && (!out.promotionDate || out.promotionDate.value !== d2)) {
+                        set('birthday', d2, '날짜만 있음 — 생일인지 확인하세요', 'low');
+                        break;
+                    }
+                }
+            }
+            var by = t.match(/((?:19)\d{2})\s*년\s*생|\((\d{2})년생\)|(\d{2})년생/);
+            if (by && !out.birthday) {
+                var year = by[1] ? Number(by[1]) : 1900 + Number(by[2] || by[3]);
+                set('age', String(new Date().getFullYear() - year), year + '년생');
+            }
+
+            // 연락처 (팩스 줄은 제외)
+            var mobiles = [], offices = [];
+            lines.forEach(function(l) {
+                var re = /(\+?82[\s-]?)?(\(?0\d{1,2}\)?)[\s.\-)]*(\d{3,4})[\s.\-]*(\d{4})/g;
+                var m;
+                while ((m = re.exec(l)) !== null) {
+                    var raw = m[0];
+                    // 팩스 번호는 건너뛴다 ('F. 031-…', 'Fax 02-…', '팩스 …')
+                    if (/(?:^|[^A-Za-z])(?:F|Fax|FAX|팩스)\s*[.:)]?\s*$/.test(l.slice(Math.max(0, m.index - 6), m.index))) continue;
+                    var p = normPhone((m[1] ? '+82' : '') + m[2] + m[3] + m[4]);
+                    if (!p) continue;
+                    (isMobileNumber(p) ? mobiles : offices).push(formatPhone(raw));
+                }
+            });
+            if (mobiles[0]) set('phone', mobiles[0]);
+            if (offices[0]) set('officePhone', offices[0]);
+            var em = t.match(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
+            if (em) set('email', em[0].toLowerCase());
+
+            // 계급/직급이 나오는 위치들 (앞 글자가 한글이면 '사업부장'의 '부장'처럼 다른 낱말의 일부이므로 제외)
+            var rankWords = IMGX_RANKS.slice().sort(function(a, b) { return b.length - a.length; });
+            var rankHits = [];
+            var rankRe = new RegExp(rankWords.join('|'), 'g');
+            var rm;
+            while ((rm = rankRe.exec(t)) !== null) {
+                var prev = t.charAt(rm.index - 1);
+                if (/[가-힣]/.test(prev)) continue;
+                rankHits.push({ word: rm[0], index: rm.index, end: rm.index + rm[0].length });
+            }
+
+            // 이름
+            var name = known ? known.name : '';
+            var nameRank = null;
+            if (!known) {
+                var lab = t.match(/(?:성명|이름|Name)\s*[:\-]?\s*([가-힣]{2,4})/i);
+                if (lab) name = lab[1];
+                if (!name) {
+                    // '홍길동 대령'(이름 뒤 계급)을 우선, 다음으로 '대령 홍길동'
+                    var cands = [];
+                    var existing = {};
+                    customers.forEach(function(c) { if (c.name) existing[normName(c.name)] = true; });
+                    rankHits.forEach(function(h) {
+                        // 이름은 낱말 시작부터: '기동전력사업부 과장'에서 '력사업부'를 이름으로 잡지 않게
+                        var before = t.slice(Math.max(0, h.index - 7), h.index).match(/(?:^|[^가-힣])([가-힣]{2,4})\s*$/);
+                        var after = t.slice(h.end, h.end + 6).match(/^\s+([가-힣]{2,4})(?![가-힣])/);
+                        if (before) cands.push({ name: before[1], score: 2, rank: h, at: h.index });
+                        if (after) cands.push({ name: after[1], score: 1, rank: h, at: h.end });
+                    });
+                    // '지휘정찰사업부장 박영호'처럼 직책 바로 뒤의 이름
+                    var posG = new RegExp(IMGX_POSITION.source, 'g');
+                    var pm;
+                    while ((pm = posG.exec(t)) !== null) {
+                        var aft = t.slice(pm.index + pm[0].length, pm.index + pm[0].length + 6).match(/^\s+([가-힣]{2,4})(?![가-힣])/);
+                        if (aft) cands.push({ name: aft[1], score: 1, rank: null, at: pm.index });
+                    }
+                    cands = cands.filter(function(c) { return !IMGX_NAME_STOP.test(c.name) && !IMGX_RANKS.includes(c.name); });
+                    cands.forEach(function(c) { if (existing[normName(c.name)]) c.score += 3; });
+                    cands.sort(function(a, b) { return b.score - a.score || a.at - b.at; });
+                    if (cands[0]) { name = cands[0].name; nameRank = cands[0].rank; }
+                }
+                if (!name) {
+                    // 명함: 한 줄에 이름만 있는 경우
+                    var only = lines.find(function(l) { return /^[가-힣]{2,4}$/.test(l) && !IMGX_RANKS.includes(l) && !IMGX_NAME_STOP.test(l); });
+                    if (only) name = only;
+                }
+                if (name) set('name', name);
+            }
+
+            // 계급/직급: 이름 바로 옆(3글자 이내)에 있는 것만 확실한 것으로 본다.
+            // 여러 사람이 나오는 글에서 다른 사람의 계급을 붙이지 않기 위함
+            if (nameRank) set('rank', nameRank.word);
+            else if (rankHits.length && !(name && !known && !(t.match(/(?:성명|이름|Name)\s*[:\-]?/i)))) {
+                var npos = [];
+                if (name) { var ni = t.indexOf(name); while (ni !== -1) { npos.push(ni); ni = t.indexOf(name, ni + 1); } }
+                var bestHit = rankHits[0];
+                if (npos.length) {
+                    var bestD = 1e9;
+                    rankHits.forEach(function(h) {
+                        npos.forEach(function(p) {
+                            var d = h.index >= p + name.length ? h.index - (p + name.length) : (p - h.end) + 3;
+                            if (d >= 0 && d < bestD) { bestD = d; bestHit = h; }
+                        });
+                    });
+                    if (bestD > 100) bestHit = null;
+                }
+                if (bestHit) {
+                    var close = npos.length && bestD <= 3;
+                    set('rank', bestHit.word, close ? '' : (npos.length ? '이름과 떨어져 있음 — 확인하세요' : '글 속 첫 계급/직급'), close ? 'high' : 'low');
+                }
+            }
+            var nameLine = name ? lines.find(function(l) { return l.indexOf(name) !== -1; }) : null;
+
+            // 기수 (육사 52기 등) — 이름에 가장 가까운 표현
+            var kisu = extractKisuCandidates(t, name);
+            // 줄바꿈 때문에 '(육\n사 48기)'처럼 끊긴 경우를 위해 줄을 이어 붙여 한 번 더 찾는다
+            if (!kisu.length) kisu = extractKisuCandidates(t.replace(/\n/g, ''), name);
+            if (kisu.length && (kisu[0].confidence !== 'low' || kisu.length === 1)) {
+                set('militaryType', kisu[0].type, kisu[0].confidence === 'high' ? '이름 바로 옆' : '같은 글 안', kisu[0].confidence === 'high' ? 'high' : 'low');
+                set('classNumber', kisu[0].num, '', kisu[0].confidence === 'high' ? 'high' : 'low');
+            }
+
+            // 직책
+            var posLabel = t.match(/(?:직책|직위|보직)\s*[:\-]?\s*([^\n,]{2,20})/);
+            if (posLabel) set('position', posLabel[1]);
+            else {
+                // 이름 바로 앞의 직책('2군단 참모장 홍길동')을 먼저, 다음으로 이름이 있는 줄, 글 전체
+                var ps = null;
+                if (name) {
+                    var at = t.indexOf(name);
+                    var pre = at > 0 ? t.slice(Math.max(0, at - 20), at).match(new RegExp(IMGX_POSITION.source + '\\s*$')) : null;
+                    if (pre) ps = pre;
+                }
+                ps = ps || (nameLine && nameLine.match(IMGX_POSITION)) || t.match(IMGX_POSITION);
+                if (ps && ps[1] !== (out.rank && out.rank.value) && !IMGX_RANKS.includes(ps[1])) set('position', ps[1].replace(/\s+/g, ' '));
+            }
+
+            // 기관: 등록된 고객들의 기관명·자주 쓰는 기관명이 글에 있으면 그것, 아니면 (주)/㈜ 표기
+            var knownOrgs = {};
+            customers.forEach(function(c) { var o = brNormalizeOrg(c.organization); if (o && o.length > 1) knownOrgs[o] = true; });
+            PJ_DEFAULT_AGENCIES.concat(['방위사업청', '국방부', '합동참모본부', '육군본부', '해군본부', '공군본부', '해병대사령부', '국방과학연구소', '국방기술진흥연구소', '국방기술품질원', '한국국방연구원', '한국항공우주연구원', '한국전자통신연구원'])
+                .forEach(function(o) { knownOrgs[brNormalizeOrg(o)] = true; });
+            var orgHit = Object.keys(knownOrgs).filter(function(o) { return t.indexOf(o) !== -1; })
+                .sort(function(a, b) { return b.length - a.length; })[0];
+            if (orgHit) set('organization', orgHit);
+            else {
+                var co = t.match(/(?:\(주\)|㈜|주식회사)\s*([가-힣A-Za-z0-9&]{2,20})|([가-힣A-Za-z0-9&]{2,20})\s*(?:\(주\)|㈜|주식회사)/);
+                if (co) set('organization', co[1] || co[2]);
+            }
+            // 명함처럼 연락처가 있는 짧은 글이면 첫 줄을 회사·기관명으로 제안 (확인 필요)
+            if (!out.organization && (out.phone || out.officePhone || out.email) && lines.length <= 12) {
+                var first = lines[0] || '';
+                if (/^[가-힣A-Za-z&·\s]{2,15}$/.test(first) && first !== name && !rankWords.some(function(r) { return first.indexOf(r) !== -1; }) && !IMGX_POSITION.test(first)) {
+                    set('organization', first.trim(), '명함 첫 줄 — 확인하세요', 'low');
+                }
+            }
+            // 부서: 기관과 같은 줄(또는 가까운 줄)의 '…부/팀/실/처/센터/연구소/본부'
+            var deptRe = /([가-힣A-Za-z0-9]{2,15}(?:사업본부|사업부|사업단|연구소|연구원|센터|본부|그룹|팀|실|처|과|국|부|단))(?![가-힣])/g;
+            var orgName = out.organization ? out.organization.value : '';
+            var deptLines = orgName ? lines.filter(function(l) { return l.indexOf(orgName) !== -1; }).concat(lines) : lines;
+            deptLines.some(function(l) {
+                var m;
+                deptRe.lastIndex = 0;
+                while ((m = deptRe.exec(l)) !== null) {
+                    var dpt = m[1];
+                    if (dpt === orgName || orgName.indexOf(dpt) !== -1 || IMGX_RANKS.includes(dpt) || /^(본부|센터|팀|실|처|과|국|부|단)$/.test(dpt)) continue;
+                    if (knownOrgs[dpt]) continue;  // '국방부'처럼 기관명은 부서가 아님
+                    if (out.position && out.position.value.indexOf(dpt) !== -1) continue;
+                    set('department', dpt, '', 'low');
+                    return true;
+                }
+                return false;
+            });
+
+            // 학력: '학력/졸업/출신' 표시가 있을 때만 (기관이 대학교인 교수와 헷갈리지 않게)
+            var edu = t.match(/(?:학력|출신학교|최종학력)\s*[:\-]?\s*([가-힣A-Za-z]{2,12}?(?:대학교|대학원|대학|사관학교|KAIST|카이스트|포스텍|대(?![가-힣])))/) ||
+                t.match(/([가-힣A-Za-z]{2,12}?(?:대학교|대학원|대학|대(?=\s))|KAIST|카이스트|POSTECH|포스텍)\s*(?:[가-힣]{2,12}(?:공학과|학과|학부))?\s*(?:을|를)?\s*(?:졸업|卒|학사|석사|박사)/);
+            if (edu) set('school', edu[1].replace(/대학교$/, '대'));
+            var major = t.match(/(?:전공)\s*[:\-]?\s*([가-힣]{2,15})/) || t.match(/([가-힣]{2,12}(?:공학과|학과|공학부))\s*(?:을|를)?\s*(?:졸업|학사|석사|박사|전공)/);
+            if (major) set('major', major[1]);
+
+            // 주소: 시·도 이름으로 시작하는 줄
+            var addr = lines.map(function(l) { return l.replace(/^(?:주소|Add(?:ress)?|A)\s*[.:)]?\s*/i, ''); })
+                .find(function(l) { return new RegExp('^(' + IMGX_REGIONS + ')').test(l) && /\d/.test(l) && l.length >= 8; });
+            if (addr) set('workAddress', addr, '', 'low');
+
+            return out;
+        }
+
+        var IMGX_LABEL = { name: '이름', rank: '계급/직급', position: '직책', organization: '기관', department: '부서', phone: '휴대폰',
+            officePhone: '사무실 전화', email: '이메일', birthday: '생일', age: '나이', promotionDate: '부임/진급일', militaryType: '출신',
+            classNumber: '기수', school: '출신학교', major: '전공', workAddress: '직장 주소' };
+        var IMGX_ORDER = ['name', 'birthday', 'age', 'rank', 'position', 'organization', 'department', 'phone', 'officePhone', 'email',
+            'militaryType', 'classNumber', 'school', 'major', 'promotionDate', 'workAddress'];
+
+        function imgxSameValue(field, a, b) {
+            if (field === 'phone' || field === 'officePhone') return normPhone(a) === normPhone(b);
+            if (field === 'email') return normEmail(a) === normEmail(b);
+            if (field === 'name') return normName(a) === normName(b);
+            if (field === 'classNumber') return String(a).replace(/기$/, '') === String(b).replace(/기$/, '');
+            return String(a || '').trim() === String(b || '').trim();
+        }
+
+        function analyzeImgxText() {
+            var text = document.getElementById('imgx-text').value;
+            var box = document.getElementById('imgx-result');
+            if (!text.trim()) { box.innerHTML = ''; return; }
+            var target = imgx.targetId ? customers.find(function(c) { return c.id === imgx.targetId; }) : null;
+            var info = extractCustomerInfo(text, target);
+            imgx.info = info;
+            imgx.text = text;
+            if (!target) {
+                // 글 속 이름·번호·이메일로 기존 고객을 찾는다
+                var phones = [info.phone, info.officePhone].filter(Boolean).map(function(f) { return normPhone(f.value); });
+                var m = (info.name || phones.length || info.email) ? findCustomerMatch({
+                    name: info.name ? info.name.value : '', mobiles: phones.filter(isMobileNumber), phones: phones,
+                    email: info.email ? info.email.value : '', organization: info.organization ? info.organization.value : ''
+                }, customers) : null;
+                if (imgx.matchId === null || imgx.matchId === undefined) imgx.matchId = m ? m.customer.id : 'new';
+                imgx.matchReason = m ? m.reason : '';
+            } else {
+                imgx.matchId = target.id;
+            }
+            renderImgxResult();
+        }
+
+        function renderImgxResult() {
+            var box = document.getElementById('imgx-result');
+            var info = imgx.info || {};
+            var target = imgx.targetId ? customers.find(function(c) { return c.id === imgx.targetId; }) : null;
+            var dest = imgx.matchId && imgx.matchId !== 'new' ? customers.find(function(c) { return c.id === imgx.matchId; }) : null;
+            var html = '';
+            if (!target) {
+                html += '<div class="dd-field" style="margin-bottom: 10px;"><span class="imp-field">반영할 고객</span><select onchange="imgx.matchId = this.value === \'new\' ? \'new\' : Number(this.value); renderImgxResult()">' +
+                    '<option value="new"' + (!dest ? ' selected' : '') + '>새 고객으로 등록</option>';
+                var opts = [];
+                if (dest) opts.push(dest);
+                var nm = info.name ? normName(info.name.value) : '';
+                customers.forEach(function(c) { if (nm && normName(c.name) === nm && !opts.includes(c)) opts.push(c); });
+                opts.forEach(function(c) {
+                    html += '<option value="' + c.id + '"' + (dest === c ? ' selected' : '') + '>' + mmEscape(ddCustomerSummary(c)) + '</option>';
+                });
+                html += '</select></div>';
+                if (dest && imgx.matchReason) html += '<div class="imp-note">기존 고객과 일치: ' + mmEscape(imgx.matchReason) + '</div>';
+            } else if (target && cleanOcrText(imgx.text).indexOf(target.name) === -1) {
+                html += '<div class="pj-issue warn">이미지 글자에 ' + mmEscape(target.name) + ' 이름이 보이지 않습니다. 같은 사람의 정보가 맞는지 확인하세요.</div>';
+            }
+
+            var rows = [];
+            IMGX_ORDER.forEach(function(f) {
+                var it = info[f];
+                if (!it) return;
+                if (f === 'name' && dest) return;
+                var old = dest ? (dest[f] || '') : '';
+                if (dest && old && imgxSameValue(f, old, it.value)) return;
+                var mode = old ? 'change' : 'fill';
+                // 빈 칸 채우기는 기본 선택. 바뀐 값·확실하지 않은 값은 직접 고르게 한다
+                var checked = mode === 'fill' && it.confidence !== 'low';
+                // 새 고객은 비어 있는 기록이므로 대부분 선택해 두고, 날짜만 있는 '생일'처럼 애매한 값만 빼둔다
+                if (!dest) checked = !(it.confidence === 'low' && (f === 'birthday' || f === 'rank'));
+                rows.push({ field: f, value: it.value, old: old, mode: mode, checked: checked, note: it.note, confidence: it.confidence });
+            });
+            if (!dest && !rows.some(function(r) { return r.field === 'name'; })) {
+                rows.unshift({ field: 'name', value: '', old: '', mode: 'fill', checked: true, note: '이름을 찾지 못했습니다 — 직접 입력하세요', confidence: 'low' });
+            }
+            imgx.rows = rows;
+            if (!rows.length || (rows.length === 1 && rows[0].field === 'name' && !rows[0].value && !Object.keys(info).length)) {
+                html += '<div class="br-empty" style="padding: 10px 0;">' + (Object.keys(info).length ? '새로 추가할 정보가 없습니다 (이미 같은 정보가 있습니다).' : '생년월일·연락처·계급 등 고객 정보를 찾지 못했습니다. 읽은 글자를 고치거나 다른 이미지를 써보세요.') + '</div>';
+                box.innerHTML = html;
+                return;
+            }
+            html += '<div class="imp-h" style="margin-top: 6px;">찾은 정보 <small>반영할 항목을 고르고, 값은 눌러서 고칠 수 있습니다</small></div>';
+            rows.forEach(function(r, i) {
+                html += '<label class="imp-diff imgx-row"><input type="checkbox"' + (r.checked ? ' checked' : '') + ' onchange="imgx.rows[' + i + '].checked = this.checked"> ' +
+                    '<span class="imp-field">' + IMGX_LABEL[r.field] + '</span>' +
+                    (r.mode === 'change' ? '<span class="imp-old">' + mmEscape(r.old) + '</span> → ' : '') +
+                    '<input type="' + (r.field === 'birthday' || r.field === 'promotionDate' ? 'date' : 'text') + '" class="imgx-value" value="' + mmEscape(r.value) + '" oninput="imgx.rows[' + i + '].value = this.value">' +
+                    (r.note ? '<small class="imgx-note' + (r.confidence === 'low' ? ' low' : '') + '">' + mmEscape(r.note) + '</small>' : '') +
+                    '</label>';
+            });
+            html += '<label class="imp-diff" style="margin-top: 6px;"><input type="checkbox" id="imgx-keep-text"> <span style="font-size: 13px; color: var(--text-secondary);">읽은 글 전체를 비고에 붙여 두기</span></label>';
+            html += '<button type="button" class="btn btn-primary" style="width: 100%; margin-top: 12px;" onclick="applyImageExtract()">' + (dest ? pjCustomerLabel(dest) + '에 반영' : '새 고객으로 등록') + '</button>';
+            box.innerHTML = html;
+        }
+
+        function applyImageExtract() {
+            var picked = (imgx.rows || []).filter(function(r) { return r.checked && String(r.value).trim(); });
+            var keepText = document.getElementById('imgx-keep-text') && document.getElementById('imgx-keep-text').checked;
+            if (!picked.length && !keepText) { alert('반영할 항목을 선택해주세요.'); return; }
+            var dest = imgx.matchId && imgx.matchId !== 'new' ? customers.find(function(c) { return c.id === imgx.matchId; }) : null;
+            var created = false;
+            if (!dest) {
+                var nameRow = picked.find(function(r) { return r.field === 'name'; });
+                if (!nameRow) { alert('새 고객으로 등록하려면 이름이 필요합니다. 이름 항목을 선택하거나 입력해주세요.'); return; }
+                dest = { id: Date.now(), name: nameRow.value, contactLog: [], createdAt: new Date().toISOString(), notes: '' };
+                customers.push(dest);
+                created = true;
+            }
+            picked.forEach(function(r) {
+                if (r.field === 'name' && !created) return;
+                var v = String(r.value).trim();
+                if (r.field === 'phone' || r.field === 'officePhone') v = formatPhone(v);
+                if (r.field === 'classNumber') v = v.replace(/기$/, '');
+                dest[r.field] = v;
+            });
+            if (keepText) {
+                var stamp = new Date().toISOString().slice(0, 10);
+                dest.notes = [dest.notes && dest.notes !== 'VCF 파일에서 가져옴' ? dest.notes : '', '[이미지에서 읽음 ' + stamp + ']\n' + imgx.text.trim()].filter(Boolean).join('\n\n');
+            }
+            localStorage.setItem('customers', JSON.stringify(customers));
+            triggerAutoSync();
+            closeImageExtract();
+            renderCustomerList();
+            var editOpen = document.getElementById('edit-modal').classList.contains('active');
+            if (editOpen || created) editCustomer(dest.id);
+            showSyncBanner('success', (created ? '새 고객 ' : '') + pjCustomerLabel(dest) + ' — ' + picked.length + '개 항목을 반영했습니다.');
         }
 
         // 데이터 내보내기
